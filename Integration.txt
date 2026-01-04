@@ -1,0 +1,50 @@
+from fastapi import FastAPI
+from fastapi.responses import StreamingResponse
+from openhands.sdk import Conversation, Agent, Tool
+from openhands.sdk.llm import LLM
+# 省略加载和工具初始化
+
+app = FastAPI()
+
+@app.post("/run_openhands_agent")
+async def run_openhands_agent(request_data):
+    # 初始化 OpenHands LLM 和 Agent（示例使用本地模型）
+    llm = LLM(model="gpt-4o", api_key=SecretStr("token"), stream=True)
+    agent = Agent(llm=llm, tools=[Tool(name="FileEditor"), Tool(name="TaskTracker")])
+    conversation = Conversation(agent=agent, workspace=os.getcwd())
+
+    async def event_stream():
+        global _current_state
+        _current_state = None
+        # 定义回调，将 token 发送到前端
+        def on_token(chunk):
+            nonlocal _current_state
+            for choice in chunk.choices:
+                delta = choice.delta
+                if delta is None: continue
+                # 处理普通内容
+                content = getattr(delta, "content", "")
+                if isinstance(content, str) and content:
+                    data = {"type": "content", "data": content}
+                    yield f"data: {json.dumps(data)}\n\n"
+                # 处理工具调用
+                tool_calls = getattr(delta, "tool_calls", [])
+                for tool_call in tool_calls:
+                    name = tool_call.function.name or ""
+                    args = tool_call.function.arguments or ""
+                    if name:
+                        data_name = {"type": "tool_name", "data": name}
+                        yield f"data: {json.dumps(data_name)}\n\n"
+                    if args:
+                        data_args = {"type": "tool_args", "data": args}
+                        yield f"data: {json.dumps(data_args)}\n\n"
+
+        # 发送用户消息并开始对话
+        conversation.token_callbacks = [on_token]
+        conversation.send_message(request_data["message"])
+        conversation.run()  # 触发回调
+        
+        # 对话结束后的收尾消息
+        yield f"data: {json.dumps({'type':'done'})}\n\n"
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
